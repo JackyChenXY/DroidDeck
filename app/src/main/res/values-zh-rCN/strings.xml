@@ -4174,4 +4174,6 @@
     <string name="theme_custom_rgb">RGB 模式</string>
     <string name="theme_custom_rgb_hint">让主色和强调色循环显示彩虹色谱。</string>
     <string name="theme_custom_rgb_locked">启用时由 RGB 模式控制。</string>
+    <string name="setup_xwayland_redraw">Xwayland 重绘修复</string>
+    <string name="setup_xwayland_redraw_detail">使用 PanVK 和 Mali 桥接时，此设置在下次启动 KDE 后生效。自动模式会在已验证的 Redmi K Pad 配置上启用。其他 Mali 设备可以选择「开启」试用。</string>
 </resources>

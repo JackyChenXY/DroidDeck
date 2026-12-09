@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #ifndef WEBHELPER_DEFAULT
@@ -33,6 +35,19 @@ static const char *env_value(char *const envp[], const char *variable) {
   return NULL;
 }
 
+static int env_set(char *const envp[], const char *name) {
+  const char *value = env_value(envp, name);
+  return value && *value;
+}
+
+static int mali_wayland_desktop(char *const envp[]) {
+  const char *standin = env_value(envp, "DD_MALI_RENDER_STANDIN");
+  const char *session = env_value(envp, "XDG_SESSION_TYPE");
+  return standin && !strcmp(standin, "1") && session && !strcmp(session, "wayland") &&
+         env_set(envp, "WAYLAND_DISPLAY") && !env_set(envp, "DD_INSIDE") &&
+         !env_set(envp, "GAMESCOPE_WAYLAND_DISPLAY") && !env_set(envp, "DD_DESKTOP_GPU_CHILD");
+}
+
 static int electron_node_mode(char *const envp[]) {
   const char *mode = env_value(envp, "ELECTRON_RUN_AS_NODE");
   return mode && *mode;
@@ -53,6 +68,31 @@ static int beside_chrome_sandbox(const char *path) {
     strcpy(sandbox + dir, "/chrome-sandbox");
     found = access(sandbox, F_OK) == 0;
     free(sandbox);
+  }
+  free(real);
+  return found;
+}
+
+/* Electron bundles can omit chrome-sandbox. Only their GUI executable gets display flags. */
+static int electron_gui_without_helper(const char *path) {
+  char *real = realpath(path, NULL);
+  if (!real) return 0;
+  char *slash = strrchr(real, '/');
+  int found = 0;
+  if (slash && slash != real) {
+    *slash = 0;
+    const char *name = slash + 1;
+    const char *folder = strrchr(real, '/') + 1;
+    if (!strcasecmp(name, folder) || !strcmp(name, "electron")) {
+      int dir = open(real, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (dir >= 0) {
+        found = faccessat(dir, "icudtl.dat", F_OK, 0) == 0 &&
+                faccessat(dir, "resources.pak", F_OK, 0) == 0 &&
+                (faccessat(dir, "resources/app.asar", F_OK, 0) == 0 ||
+                 faccessat(dir, "resources/app/package.json", F_OK, 0) == 0);
+        close(dir);
+      }
+    }
   }
   free(real);
   return found;
@@ -79,22 +119,42 @@ static int started_by_its_own_app(const char *path) {
 
 static char *const *chromium_argv(const char *path, char *const argv[], char *const envp[]) {
   if (!path || !argv || !argv[0]) return argv;
-  int argc = 0, sandbox = 1, ozone = 0;
+  int argc = 0, add_no_sandbox = 1, switches = 1, render_node = 0, headless = 0;
+  const char *platform = NULL;
   for (; argv[argc]; argc++) {
     if (!argc) continue;
-    if (!strncmp(argv[argc], "--type=", 7)) return argv;
-    if (!strcmp(argv[argc], "--no-sandbox")) sandbox = 0;
-    if (!strncmp(argv[argc], "--ozone-platform=", 17)) ozone = 1;
+    const char *arg = argv[argc];
+    if (!strcmp(arg, "--no-sandbox")) add_no_sandbox = 0;
+    if (!strcmp(arg, "--")) switches = 0;
+    if (!switches) continue;
+    if (!strncmp(arg, "--type=", 7)) return argv;
+    if (!strncmp(arg, "--ozone-platform=", 17) || !strcmp(arg, "--ozone-platform")) platform = arg;
+    if (!strncmp(arg, "--render-node-override=", 23) || !strcmp(arg, "--render-node-override")) render_node = 1;
+    if (!strcmp(arg, "--headless") || !strncmp(arg, "--headless=", 11)) headless = 1;
   }
-  const char *display = env_value(envp, "DISPLAY");
-  int x11 = !ozone && display && *display;
-  if ((!sandbox && !x11) || !beside_chrome_sandbox(path) || started_by_its_own_app(path)) return argv;
-  char **out = calloc((size_t)argc + 3, sizeof *out);
+  int desktop = mali_wayland_desktop(envp);
+  if (beside_chrome_sandbox(path)) {
+    if (started_by_its_own_app(path)) return argv;
+  } else {
+    if (!desktop || headless || (platform && strcmp(platform, "--ozone-platform=wayland")) ||
+        !electron_gui_without_helper(path)) return argv;
+    add_no_sandbox = 0;
+  }
+  const char *ozone = NULL;
+  if (!platform) {
+    if (desktop && !headless) ozone = "--ozone-platform=wayland";
+    if (!desktop && env_set(envp, "DISPLAY")) ozone = "--ozone-platform=x11";
+  }
+  int skip_render_probe = desktop && !headless && !render_node &&
+                          (!platform || !strcmp(platform, "--ozone-platform=wayland"));
+  if (!add_no_sandbox && !ozone && !skip_render_probe) return argv;
+  char **out = calloc((size_t)argc + 4, sizeof *out);
   if (!out) return argv;
   int n = 0;
   out[n++] = argv[0];
-  if (sandbox) out[n++] = (char *)"--no-sandbox";
-  if (x11) out[n++] = (char *)"--ozone-platform=x11";
+  if (add_no_sandbox) out[n++] = (char *)"--no-sandbox";
+  if (ozone) out[n++] = (char *)ozone;
+  if (skip_render_probe) out[n++] = (char *)"--render-node-override=";
   for (int i = 1; i < argc; i++) out[n++] = argv[i];
   return out;
 }

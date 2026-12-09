@@ -29,6 +29,9 @@ find "$XDG_RUNTIME_DIR" -mindepth 1 -maxdepth 1 ! -name 'wayland-0*' ! -name 'ke
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
 mkdir -p /tmp/.X11-unix /tmp/.ICE-unix && chmod 1777 /tmp/.X11-unix /tmp/.ICE-unix 2>/dev/null
 export DD_DESKTOP=1
+source /usr/local/bin/droiddeck-chromium-desktop
+unset DD_MALI_RENDER_STANDIN
+if dd_mali_render_standin /dev; then export DD_MALI_RENDER_STANDIN=1; fi
 sh /usr/local/bin/droiddeck-diversion-stub /usr/bin/pkexec /usr/local/bin/pkexec migrate
 sh /usr/local/bin/droiddeck-diversion-stub /usr/lib/snapd/snap-confine /usr/local/bin/droiddeck-snap-confine migrate
 ln -sf /usr/local/bin/droiddeck-steam-launch /usr/local/bin/steamdeck-steam 2>/dev/null
@@ -230,15 +233,33 @@ if [ "$(cat /usr/share/droiddeck/kwin-compositor 2>/dev/null)" = opengl ]; then
   fi
   mkdir -p /run/droiddeck/kwin
   kwin_loader_env=
+  kwin_exec=/usr/bin/kwin_wayland
+  kwin_route=
   if [ "${DD_VKBRIDGE:-0}" = 1 ] && [ -r "${DD_VKBRIDGE_FALLBACK_ICD:-}" ] &&
-     /usr/local/bin/droiddeck-kwin-vulkan; then
+     kwin_route=$(/usr/local/bin/droiddeck-kwin-vulkan); then
     export VK_DRIVER_FILES="$DD_VKBRIDGE_FALLBACK_ICD" VK_ICD_FILENAMES="$DD_VKBRIDGE_FALLBACK_ICD"
     export DD_VKBRIDGE=0 DD_OPEN_DRIVER=1
     unset VKBRIDGE_SOCKET
     kwin_loader_env='export XDG_CONFIG_DIRS="$XDG_RUNTIME_DIR/droiddeck-kwin-vulkan:${XDG_CONFIG_DIRS:-/etc/xdg}"'
-    echo "== droiddeck-desktop: KWin uses MaliBridge; desktop applications use PanVK ($VK_DRIVER_FILES)"
+    if [ "$kwin_route" = xwayland ] || [ "$kwin_route" = panvk-xwayland ]; then
+      kwin_exec='/usr/local/bin/droiddeck-kwin-mesa /usr/bin/kwin_wayland'
+      kwin_loader_env="$kwin_loader_env
+export DD_KWIN_MESA_DRI3=1"
+      if [ "$kwin_route" = panvk-xwayland ]; then
+        kwin_loader_env="$kwin_loader_env
+  export DD_KWIN_PANVK_XWAYLAND=1"
+        echo "== droiddeck-desktop: KWin uses MaliBridge. Xwayland uses PanVK with DRI3 ($VK_DRIVER_FILES)."
+      else
+        echo "== droiddeck-desktop: KWin and Xwayland use MaliBridge with DRI3; desktop applications use PanVK ($VK_DRIVER_FILES)"
+      fi
+    else
+      echo "== droiddeck-desktop: KWin uses MaliBridge; desktop applications use PanVK ($VK_DRIVER_FILES)"
+    fi
   fi
-  printf '#!/bin/sh\n%s\nGALLIUM_THREAD=0 exec /usr/bin/kwin_wayland "$@"\n' "$kwin_loader_env" > /run/droiddeck/kwin/kwin_wayland
+  if [ "${DD_XWAYLAND_REDRAW:-}" = on ] && [ "$kwin_route" != panvk-xwayland ]; then
+    echo "== droiddeck-desktop: Xwayland redraw fix requested but unavailable. Check the PanVK driver, Mali bridge and Xwayland package."
+  fi
+  printf '#!/bin/sh\n%s\nGALLIUM_THREAD=0 exec %s "$@"\n' "$kwin_loader_env" "$kwin_exec" > /run/droiddeck/kwin/kwin_wayland
   chmod 755 /run/droiddeck/kwin/kwin_wayland
   export PATH=/run/droiddeck/kwin:$PATH
 fi

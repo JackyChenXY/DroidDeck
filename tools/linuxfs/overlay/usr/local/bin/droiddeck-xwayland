@@ -1,0 +1,32 @@
+#!/bin/sh
+# KDE finds this wrapper on its private PATH. Other compositors can inherit that PATH.
+case "$(readlink "/proc/$PPID/exe" 2>/dev/null)" in
+    */usr/bin/kwin_wayland) ;;
+    *) exec /usr/bin/Xwayland "$@" ;;
+esac
+
+rootless=false
+for arg do
+    case "$arg" in
+        -glamor|-shm) exec /usr/bin/Xwayland "$@" ;;
+        -rootless) rootless=true ;;
+    esac
+done
+if [ "$rootless" = true ] && [ "${DD_KWIN_MESA_DRI3:-}" = 1 ]; then
+    if [ "${DD_DEBUG_XWAYLAND:-}" = 1 ] && [ -d "$XDG_RUNTIME_DIR/droiddeck-kwin-vulkan" ]; then
+        export WAYLAND_DEBUG=client
+        exec 2>"$XDG_RUNTIME_DIR/droiddeck-kwin-vulkan/xwayland-protocol.log"
+    fi
+    if [ "${DD_KWIN_PANVK_XWAYLAND:-}" = 1 ] && [ -x /usr/local/libexec/droiddeck-panvk-x11/Xwayland ] &&
+       [ "$(dpkg-query -W -f='${Version}' xwayland 2>/dev/null)" = '2:24.1.10-1' ]; then
+        export DD_XWAYLAND_PANVK_PRESENT=1
+        echo "== Xwayland redraw fix: starting the bundled PanVK server (DRI3)." >&2
+        exec /usr/local/bin/droiddeck-kwin-mesa /usr/local/libexec/droiddeck-panvk-x11/Xwayland "$@"
+    fi
+    exec /usr/local/bin/droiddeck-kwin-mesa /usr/bin/Xwayland "$@"
+fi
+if [ "$rootless" = true ] && [ -z "${XWAYLAND_NO_GLAMOR+x}" ]; then
+    # On the Mali render-node stand-in, glamor can pass KWin a stale or unimportable frame.
+    set -- "$@" -shm
+fi
+exec /usr/bin/Xwayland "$@"

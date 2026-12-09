@@ -4613,4 +4613,6 @@
     <string name="setup_launcher_tab_landscape">Dropdown in landscape</string>
     <string name="setup_launcher_tab_dropdown">Always dropdown</string>
     <string name="setup_launcher_tab_row">Always tabs</string>
+    <string name="setup_xwayland_redraw">Xwayland redraw fix</string>
+    <string name="setup_xwayland_redraw_detail">Applies the next time KDE starts with PanVK and Mali bridge. Automatic enables the fix on the tested Redmi K Pad configuration. Choose On to try it on another Mali device.</string>
 </resources>

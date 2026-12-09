@@ -1,5 +1,9 @@
 #!/bin/bash
 if [ "${DD_DESKTOP:-}" = 1 ]; then
+  source "${BASH_SOURCE[0]%/*}/droiddeck-chromium-desktop"
+  if [[ ${GALLIUM_DRIVER:-} == zink ]] && dd_mali_wayland_desktop; then
+    export PATH="/usr/local/libexec/droiddeck-kwin:$PATH"
+  fi
   set -- --wayland-display wayland-0 --socket wayland-1 --width "${DD_WIDTH:-1280}" --height "${DD_HEIGHT:-720}" --no-lockscreen "$@"
 fi
 exec /usr/bin/kwin_wayland_wrapper "$@"
