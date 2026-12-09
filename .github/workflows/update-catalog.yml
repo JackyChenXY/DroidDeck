@@ -16,7 +16,26 @@ concurrency:
   queue: max
 
 jobs:
+  preview:
+    if: github.repository != 'Droid-Deck/DroidDeck'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate this repository's catalog
+        env:
+          SOURCE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/release/update_catalog.py --dry-run \
+            --source-repo "$GITHUB_REPOSITORY" --ci-repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/catalog.json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" \
+            '.schema == 1 and .sourceRepo == $repo and .ciRepo == $repo' "$RUNNER_TEMP/catalog.json"
+
   catalog:
+    if: github.repository == 'Droid-Deck/DroidDeck'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
