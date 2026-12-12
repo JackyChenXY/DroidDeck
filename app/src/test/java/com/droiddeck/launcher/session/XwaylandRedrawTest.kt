@@ -1,6 +1,7 @@
 package com.droiddeck.launcher.session
 
 import android.content.Context
+import com.droiddeck.launcher.core.DeviceSupport
 import com.droiddeck.launcher.session.SessionPrefs.XwaylandRedraw
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -13,6 +14,33 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33])
 class XwaylandRedrawTest {
     private val app get() = RuntimeEnvironment.getApplication()
+
+    @Test fun aGuestWithoutDesktopGetsNoDesktopAssets() {
+        for (mali in listOf(false, true)) {
+            assertEquals(emptyList<Pair<String, String>>(), SessionFiles.desktopAssets(installed = false, mali = mali))
+        }
+    }
+
+    @Test fun otherDesktopGpusKeepOnlyTheCommonAssets() {
+        assertEquals(SessionFiles.DESKTOP_FILES.toList(), SessionFiles.desktopAssets(installed = true, mali = false))
+    }
+
+    @Test fun theDefaultSelectionFollowsTheDeviceOnlyForAnInstalledDesktop() {
+        assertEquals(emptyList<Pair<String, String>>(), SessionFiles.desktopAssets(installed = false))
+        assertEquals(SessionFiles.desktopAssets(installed = true, mali = DeviceSupport.mali()),
+            SessionFiles.desktopAssets(installed = true))
+    }
+
+    @Test fun maliDesktopAddsSevenMesaFilesAndTheXwaylandServer() {
+        val common = SessionFiles.DESKTOP_FILES.toList()
+        val files = SessionFiles.desktopAssets(installed = true, mali = true)
+        val mesa = "usr/local/lib/droiddeck-x11-mesa-26.0.8/"
+        val expected = listOf("libgallium-26.0.8.so", "libgbm.so.1", "libEGL_mesa.so.0",
+            "libGLX_mesa.so.0", "dri/zink_dri.so", "gbm/dri_gbm.so", "libdroiddeck-server-env.so")
+            .map { mesa + it } + "usr/local/libexec/droiddeck-panvk-x11/Xwayland"
+        assertEquals(common.size + 8, files.size)
+        assertEquals((common + expected.map { it to it }).toSet(), files.toSet())
+    }
 
     @Test fun anAbsentOrUnknownPreferenceUsesAutomaticSelection() {
         assertEquals(XwaylandRedraw.AUTO, SessionPrefs.xwaylandRedraw(app))
