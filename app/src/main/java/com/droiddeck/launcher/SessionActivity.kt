@@ -589,12 +589,15 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
                 if (!value && drawerPinned) {
                     drawerPinned = false
                     if (drawerDocked) closeDockedMenu()
+                    reclaimFocusAfterMenu()
                 }
                 return
             }
             drawerLayerOpen = false
             drawerPinned = false
             if (value) {
+                // Reopened before a pending reclaim ran: it waits for this close instead.
+                uiHandler.removeCallbacks(focusReclaim)
                 directController = com.droiddeck.launcher.session.DirectControllerSwitch.state(this)
                 releaseHeldKeys()
                 drawerXr = com.droiddeck.launcher.session.xr.XrPanels.showMenu()
@@ -606,7 +609,60 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
                 com.droiddeck.launcher.session.xr.XrPanels.hideMenu()
             }
             if (!value && drawerDocked) closeDockedMenu()
+            if (!value) reclaimFocusAfterMenu()
         }
+
+    /** The menu or a panel on the other display was touched, which moves system focus to that display. */
+    private var menuTouchedElsewhere = false
+    private var dockedMenuClosedAt = 0L
+    /** The last touch on this activity's window on the other display (the docked menu or a panel). */
+    private var otherDisplayTouchedAt = 0L
+
+    /**
+     * Focus left this window. A touch on the menu or a panel on the other display takes it there: while they are up,
+     * that is answered when they close. The touch on a close button is reported only after they have gone, so a loss
+     * right after a close that a touch there caused is answered at once.
+     */
+    private fun focusLeftForOtherDisplay() {
+        val now = SystemClock.uptimeMillis()
+        if (now - otherDisplayTouchedAt >= FOCUS_RECLAIM_WINDOW_MS) return
+        if (menuShownOnBottom() || secondScreenPresentation?.isShowing == true) menuTouchedElsewhere = true
+        else if (now - dockedMenuClosedAt < FOCUS_RECLAIM_WINDOW_MS) {
+            menuTouchedElsewhere = true
+            reclaimFocusAfterMenu()
+        }
+    }
+
+    /**
+     * Touching the menu on the other display gives that display system focus, and when the menu closes the activity
+     * left on top there (the device's own launcher on the Thor) keeps it. The session then drops out of Android's
+     * top-app group and the game runs at about half its frame rate at the same clocks. So once the menu closes, focus
+     * comes back here, but only when the menu's own touch moved it, never from an app the user opened over there.
+     */
+    private fun reclaimFocusAfterMenu() {
+        if (!menuTouchedElsewhere) return
+        // A short wait lets the focus change from the same touch land before it is checked.
+        uiHandler.removeCallbacks(focusReclaim)
+        uiHandler.postDelayed(focusReclaim, FOCUS_RECLAIM_DELAY_MS)
+    }
+
+    private val focusReclaim = Runnable {
+        menuTouchedElsewhere = false
+        if (topResumed || !resumed || !started || isFinishing || drawerOpenState || pipUi ||
+            com.droiddeck.launcher.ui.SessionTyping.focused || android.os.Build.VERSION.SDK_INT < 29) return@Runnable
+        // The terminal on the other display is typed into there, so it keeps the focus the menu's touch gave it.
+        if (secondScreenMode == SecondScreenMode.TERMINAL && secondScreenPresentation?.isShowing == true) return@Runnable
+        Log.i(TAG, "menu on the other display closed; taking focus back")
+        com.droiddeck.launcher.ui.DualScreenPanel.moveTaskToFront(this, taskId)
+    }
+
+    /** The menu closed to open an app, or the session is leaving: nothing is taken back. */
+    private fun cancelFocusReclaim() {
+        uiHandler.removeCallbacks(focusReclaim)
+        menuTouchedElsewhere = false
+        dockedMenuClosedAt = 0L
+    }
+
     private val agentDrawerHost = object : com.droiddeck.launcher.agent.AgentDrawer.Host {
         override fun drawer(open: Boolean?, page: String?): org.json.JSONObject {
             val offered = com.droiddeck.launcher.ui.offeredDrawerPages(achievementsInFront != null)
@@ -1724,6 +1780,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     // The session menu's larger callbacks live outside it: the composable is close to the JVM's size limit for one method.
     private fun launchAndroidApp(app: HomeApp.LaunchableApp, displayId: Int?) {
         drawerOpen = false
+        cancelFocusReclaim()
         try {
             HomeApp.launch(this, app, displayId)
         } catch (_: Exception) {
@@ -4571,6 +4628,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     }
 
     private fun closeDockedMenu() {
+        dockedMenuClosedAt = SystemClock.uptimeMillis()
         SessionState.bottomMenu = false
         drawerDocked = false
         val presentation = secondScreenPresentation ?: return
@@ -5292,7 +5350,9 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         onMenu = { drawerOpen = true },
         picker = ::bottomScreenPicker,
         panel = ::bottomPanel,
+        onTouched = { otherDisplayTouchedAt = SystemClock.uptimeMillis() },
         onMenuTouched = {
+            menuTouchedElsewhere = true
             if (drawerPinned) {
                 drawerPinned = false
                 drawerOpenState = true
@@ -5799,6 +5859,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         secondScreenPresentation = null
         if (focused && started) com.droiddeck.launcher.ui.SessionTyping.returnFocus(this, taskId)
         else com.droiddeck.launcher.ui.SessionTyping.close()
+        // Focus leaves the other display only after the panel is gone, too late for the call above to bring it back.
+        dockedMenuClosedAt = SystemClock.uptimeMillis()
+        if (focused) menuTouchedElsewhere = true
+        if (started) reclaimFocusAfterMenu()
         updateKeyboardRoute()
         if (reset) {
             panelMode(SecondScreenMode.NONE)
@@ -7167,6 +7231,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         topResumed = isTopResumedActivity
         uiHandler.removeCallbacks(topBackRetry)
         takeTopBack()
+        if (!isTopResumedActivity) focusLeftForOtherDisplay()
     }
 
     private fun takeTopBack() {
@@ -7186,6 +7251,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         SessionState.freezeScreen = null
         uiHandler.removeCallbacks(questSteamVrRequest)
         uiHandler.removeCallbacks(topBackRetry)
+        cancelFocusReclaim()
         departureCleanup()
         super.onPause()
     }
@@ -8026,6 +8092,8 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     }
 
     companion object {
+        private const val FOCUS_RECLAIM_DELAY_MS = 400L
+        private const val FOCUS_RECLAIM_WINDOW_MS = 1500L
         const val EXTRA_RETURN_HOME = "returnHome"
         private const val BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT"
         private const val REQUEST_BLUETOOTH = 31
